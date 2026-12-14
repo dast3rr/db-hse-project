@@ -122,4 +122,6 @@ $$;
 
 COMMIT;
 
-CALL food_delivery.check_order(1, 4, ARRAY[1, 2, 3]);
+CALL food_delivery.check_order(1, 4, ARRAY[1, 2, 3]); -- Можно заказать
+
+CALL food_delivery.check_order(1, 904, ARRAY[1, 2, 3]); -- Нельзя
