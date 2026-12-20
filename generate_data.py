@@ -2,7 +2,7 @@ import argparse
 import calendar
 import math
 import random
-from collections import Counter, defaultdict
+from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -163,14 +163,14 @@ COLUMNS = {
     "addresses": "id address district_id latitude longitude",
     "restaurants": "id restaurant_name cuisine_id address_id rating delivery_radius",
     "restaurant_schedule": "restaurant_id day_of_week opening_time closing_time",
-    "dishes": "restaurant_id dish_id dish_name category_id price weight is_available",
-    "dish_ingredients": "restaurant_id dish_id ingredient_id",
+    "dishes": "dish_id restaurant_id dish_name category_id price weight is_available",
+    "dish_ingredients": "dish_id ingredient_id",
     "couriers": "id courier_name transport_type_id delivery_radius latitude longitude max_active_orders",
     "courier_shifts": "id courier_id started_at ended_at",
-    "orders": "restaurant_id order_id address_id courier_id assigned_at",
-    "order_dishes": "restaurant_id order_id dish_id quantity unit_price",
-    "order_status_history": "restaurant_id order_id status_id changed_at",
-    "courier_feedback": "restaurant_id order_id tips rating"
+    "orders": "order_id restaurant_id address_id courier_id assigned_at",
+    "order_dishes": "order_id dish_id quantity unit_price",
+    "order_status_history": "order_id status_id changed_at",
+    "courier_feedback": "order_id tips rating"
 }
 
 
@@ -232,14 +232,15 @@ def make_catalog(data, rng):
         menu = MENUS[cuisine - 1].strip().splitlines() + EXTRAS.strip().splitlines()
         markup = rng.uniform(0.90, 1.22)
         unavailable = rng.choice([8, 9, 10, 11, 12, 16, 17, 18, 21, 22, 26, 27])
-        for did, line in enumerate(menu, 1):
+        for position, line in enumerate(menu, 1):
+            did = len(data["dishes"]) + 1
             title, price, weight, parts = line.split("|")
-            category = 1 + int(did > 12) + int(did > 18) + int(did > 22)
+            category = 1 + int(position > 12) + int(position > 18) + int(position > 22)
             price = round(int(price) * markup / 10) * 10
-            data["dishes"].append((rid, did, title, category, price, int(weight), did != unavailable))
+            data["dishes"].append((did, rid, title, category, price, int(weight), position != unavailable))
             for part in parts.split(","):
                 iid = ingredients.setdefault(part, len(ingredients) + 1)
-                data["dish_ingredients"].append((rid, did, iid))
+                data["dish_ingredients"].append((did, iid))
 
     data["ingredients"].extend((iid, name) for name, iid in ingredients.items())
     return schedules
@@ -272,7 +273,7 @@ def make_couriers(data, rng, start, end):
 
 def choose_items(rng, rid, menus):
     main, snack, dessert, drink = menus[rid]
-    favorite = (rid - 1) % 4 + 1
+    favorite = main[(rid - 1) % 4]
     first = favorite if rng.random() < 0.36 else rng.choice(main)
     items = {first: rng.choices([1, 2, 3], [82, 16, 2])[0]}
     if rng.random() < 0.46:
@@ -283,7 +284,7 @@ def choose_items(rng, rid, menus):
     if rng.random() < 0.32:
         items[rng.choice(dessert)] = 1
     if rng.random() < 0.75:
-        beverage = 23 + (rid - 1) % 3 if first == favorite and rng.random() < 0.85 else rng.choice(drink)
+        beverage = drink[(rid - 1) % 3] if first == favorite and rng.random() < 0.85 else rng.choice(drink)
         items[beverage] = rng.choice([1, 1, 1, 2])
     return items
 
@@ -313,10 +314,10 @@ def order_times(rng, start, end, count):
 def make_orders(data, rng, start, end, count, schedules, shifts):
     menus = defaultdict(lambda: [[], [], [], []])
     prices = {}
-    for rid, did, _, category, price, _, available in data["dishes"]:
+    for did, rid, _, category, price, _, available in data["dishes"]:
         if available:
             menus[rid][category - 1].append(did)
-            prices[rid, did] = price
+            prices[did] = price
 
     couriers = {row[0]: row for row in data["couriers"]}
     speed = {cid: rng.uniform(0.82, 1.15) for cid in couriers}
@@ -334,7 +335,6 @@ def make_orders(data, rng, start, end, count, schedules, shifts):
             if km <= radius:
                 customers[rid].append((aid, zone, km))
 
-    numbers = Counter()
     busy = defaultdict(list)
     for accepted, stage in order_times(rng, start, end, count):
         opened = schedules[accepted.weekday(), accepted.hour]
@@ -391,18 +391,17 @@ def make_orders(data, rng, start, end, count, schedules, shifts):
         else:
             raise RuntimeError(f"Не удалось назначить курьера на {accepted}. Уменьши число заказов.")
 
-        numbers[rid] += 1
-        oid = numbers[rid]
-        data["orders"].append((rid, oid, aid, cid, assigned))
+        oid = len(data["orders"]) + 1
+        data["orders"].append((oid, rid, aid, cid, assigned))
         total = 0
         for did, quantity in items.items():
-            price = prices[rid, did]
+            price = prices[did]
             if accepted < end - 45 * DAY:
                 price = round(price * 0.95 / 10) * 10
             total += price * quantity
-            data["order_dishes"].append((rid, oid, did, quantity, price))
+            data["order_dishes"].append((oid, did, quantity, price))
         for status, moment in zip(STAGES, events):
-            data["order_status_history"].append((rid, oid, status, moment))
+            data["order_status_history"].append((oid, status, moment))
 
         if stage == 5 and rng.random() < 0.68:
             delay = (finish - pickup) / MINUTE
@@ -413,7 +412,7 @@ def make_orders(data, rng, start, end, count, schedules, shifts):
                 tips = max(10, round(total * rng.choice([0.03, 0.05, 0.07, 0.10]) / 10) * 10)
                 if rng.random() < 0.08:
                     rating = None
-            data["courier_feedback"].append((rid, oid, tips, rating))
+            data["courier_feedback"].append((oid, tips, rating))
 
 
 def sql_value(value):
@@ -439,17 +438,18 @@ def write_sql(path, data):
                 batch = rows[i:i + 1000]
                 out.write(f"INSERT INTO {table} ({columns})\n")
                 if table == "order_status_history":
-                    out.write("SELECT v.rid, v.oid, (SELECT id FROM statuses WHERE status = v.stage), "
+                    out.write("SELECT v.oid, (SELECT id FROM statuses WHERE status = v.stage), "
                               "v.moment::timestamptz\nFROM (VALUES\n")
                 else:
                     out.write("VALUES\n")
                 out.write(",\n".join("(" + ", ".join(map(sql_value, row)) + ")" for row in batch))
                 if table == "order_status_history":
-                    out.write("\n) AS v(rid, oid, stage, moment)")
+                    out.write("\n) AS v(oid, stage, moment)")
                 out.write(";\n\n")
-            if names.startswith("id ") and rows:
+            if rows and (names.startswith("id ") or table in ("orders", "dishes")):
+                key = names.split()[0]
                 next_id = max(row[0] for row in rows) + 1
-                out.write(f"ALTER TABLE {table} ALTER COLUMN id RESTART WITH {next_id};\n\n")
+                out.write(f"ALTER TABLE {table} ALTER COLUMN {key} RESTART WITH {next_id};\n\n")
         out.write("COMMIT;\n")
 
 

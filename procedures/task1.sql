@@ -1,6 +1,4 @@
-BEGIN;
-
-SET search_path = food_delivery, pg_temp;
+SET search_path = food_delivery;
 
 CREATE OR REPLACE PROCEDURE food_delivery.check_order(
     IN p_restaurant_id integer,
@@ -9,6 +7,7 @@ CREATE OR REPLACE PROCEDURE food_delivery.check_order(
     INOUT p_result text DEFAULT NULL
 )
 LANGUAGE plpgsql
+SET search_path = food_delivery
 AS $$
 DECLARE
     v_now timestamptz := statement_timestamp();
@@ -32,13 +31,17 @@ BEGIN
     IF NOT EXISTS (
         SELECT 1
         FROM restaurant_schedule rs
-        CROSS JOIN (VALUES (v_local::date), (v_local::date - 1)) AS days(work_date)
+        CROSS JOIN (
+            VALUES (v_local::date), (v_local::date - 1)
+        ) AS days(work_date)
         WHERE rs.restaurant_id = p_restaurant_id
             AND rs.day_of_week = EXTRACT(ISODOW FROM days.work_date)
             AND v_local >= days.work_date + rs.opening_time
             AND v_local < days.work_date + rs.closing_time
                 + CASE WHEN rs.closing_time <= rs.opening_time
-                       THEN INTERVAL '1 day' ELSE INTERVAL '0 days' END
+                       THEN INTERVAL '1 day'
+                       ELSE INTERVAL '0 days'
+                  END
     ) THEN
         p_result := 'Ресторан закрыт';
         RETURN;
@@ -52,17 +55,20 @@ BEGIN
     SELECT item.dish_id
     INTO v_missing
     FROM unnest(p_dish_ids) AS item(dish_id)
-    LEFT JOIN dishes d
-        ON d.restaurant_id = p_restaurant_id
-        AND d.dish_id = item.dish_id
+    LEFT JOIN dishes d ON d.dish_id = item.dish_id
     WHERE d.is_available IS NOT TRUE
+        OR d.restaurant_id <> p_restaurant_id
     ORDER BY item.dish_id NULLS FIRST
     LIMIT 1;
 
     IF FOUND THEN
-        p_result := CASE WHEN v_missing IS NULL THEN 'Не указан номер блюда'
-                         ELSE format('Блюдо №%s отсутствует в меню или недоступно', v_missing)
-                    END;
+        p_result := CASE
+            WHEN v_missing IS NULL THEN 'Не указан номер блюда'
+            ELSE format(
+                'Блюдо №%s отсутствует в меню ресторана или недоступно',
+                v_missing
+            )
+        END;
         RETURN;
     END IF;
 
@@ -78,8 +84,13 @@ BEGIN
 
     v_distance := 111.2 * sqrt(
         power(v_restaurant.latitude - v_address.latitude, 2)
-        + power((v_restaurant.longitude - v_address.longitude)
-            * cos(radians((v_restaurant.latitude + v_address.latitude) / 2)), 2)
+        + power(
+            (v_restaurant.longitude - v_address.longitude)
+            * cos(radians(
+                (v_restaurant.latitude + v_address.latitude) / 2
+            )),
+            2
+        )
     );
 
     IF v_distance > v_restaurant.delivery_radius THEN
@@ -106,8 +117,7 @@ BEGIN
                         SELECT 1
                         FROM order_status_history h
                         JOIN statuses s ON s.id = h.status_id
-                        WHERE h.restaurant_id = o.restaurant_id
-                            AND h.order_id = o.order_id
+                        WHERE h.order_id = o.order_id
                             AND s.status = 'delivered'
                     )
             )
@@ -119,8 +129,6 @@ BEGIN
     p_result := 'Можно заказать';
 END;
 $$;
-
-COMMIT;
 
 CALL food_delivery.check_order(1, 4, ARRAY[1, 2, 3]); -- Можно заказать
 
